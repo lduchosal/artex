@@ -1,0 +1,116 @@
+name: release-freebsd
+
+# FreeBSD amd64 release bundle for the 2113.ch ansible role `artex`.
+#
+# The web console is a static Next.js export (platform independent), built on
+# Ubuntu; the Go binary is cross-compiled with CGO disabled, so nothing has to
+# be built on the target host. The bundle is published as a GitHub Release
+# asset with its SHA-256; the role downloads a pinned tag and verifies it.
+#
+# Trigger: push a tag v* (e.g. v0.3.15-failsafe.4), or run it by hand on a tag.
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    env:
+      GOOS: freebsd
+      GOARCH: amd64
+      CGO_ENABLED: "0"
+      NEXT_TELEMETRY_DISABLED: "1"
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - name: Build the web console (static export)
+        working-directory: web
+        run: |
+          npm ci --ignore-scripts
+          npm run build:static
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.26.10"
+          cache: true
+
+      - name: Verify Go modules
+        run: |
+          go mod download
+          go mod verify
+
+      - name: Cross-compile artex for FreeBSD amd64 (embedded UI)
+        run: |
+          rm -rf server/webui/dist
+          cp -R web/out server/webui/dist
+          go build \
+            -trimpath \
+            -buildvcs=false \
+            -tags embedui \
+            -ldflags="-buildid= -X main.version=${GITHUB_REF_NAME}" \
+            -o out/artex ./cmd/artex
+
+      # Same guard as Dockerfile.safe: every resolved URL must be the official
+      # registry. puppeteer-core is pure JavaScript, so node_modules built here
+      # runs unchanged on FreeBSD.
+      - name: Preinstall the api-recon runtime from its lockfile
+        working-directory: skills/api-recon/scripts
+        run: |
+          jq -e '[.packages[].resolved? // empty] | all(startswith("https://registry.npmjs.org/"))' package-lock.json > /dev/null
+          mkdir -p "$GITHUB_WORKSPACE/out/api-recon-runtime"
+          cp package.json package-lock.json .npmrc "$GITHUB_WORKSPACE/out/api-recon-runtime/"
+          cd "$GITHUB_WORKSPACE/out/api-recon-runtime"
+          npm ci --ignore-scripts
+
+      - name: Package the bundle
+        run: |
+          name="artex-${GITHUB_REF_NAME}-freebsd-amd64"
+          mkdir -p "dist/$name"
+          cp out/artex "dist/$name/artex"
+          cp -R skills "dist/$name/skills"
+          cp -R out/api-recon-runtime "dist/$name/api-recon-runtime"
+          cp LICENSE "dist/$name/"
+          tar -C dist -czf "dist/$name.tar.gz" "$name"
+          (cd dist && sha256sum "$name.tar.gz" > "$name.tar.gz.sha256")
+          file "dist/$name/artex"
+          cat "dist/$name.tar.gz.sha256"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: artex-freebsd-amd64
+          path: |
+            dist/*.tar.gz
+            dist/*.sha256
+
+  release:
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: artex-freebsd-amd64
+          path: dist
+
+      - name: Publish the release assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1 \
+            || gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" \
+                 --title "$GITHUB_REF_NAME" --notes "FreeBSD amd64 bundle for the 2113.ch artex role."
+          gh release upload "$GITHUB_REF_NAME" dist/*.tar.gz dist/*.sha256 \
+            --repo "$GITHUB_REPOSITORY" --clobber

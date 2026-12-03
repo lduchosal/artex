@@ -139,6 +139,15 @@ and the stale checksum lines upstream left behind.
     The reasons are in [`audit/artex-v0.3.32-audit.md`](audit/artex-v0.3.32-audit.md)
     and the user-facing list is in `CHANGELOG.md`.
 
+12. **FreeBSD release bundle** (`lduchosal/artex`) — `.github/workflows/release-freebsd.yml`
+    builds, on a `v*` tag, a FreeBSD amd64 bundle from this audited source only:
+    static web export built on Ubuntu, Go cross-compiled with `CGO_ENABLED=0 -tags
+    embedui`, `skills/`, and the api-recon runtime installed from its lockfile
+    (same registry guard as `Dockerfile.safe`). It is published as a GitHub
+    Release asset with its SHA-256 for the 2113.ch ansible role `artex`, which
+    pins the tag and verifies the hash. It is not a container image and does not
+    restore the upstream `release.yml`.
+
 The online-update and API-recon changes below are additional deliberate
 differences.
 
