@@ -53,6 +53,7 @@ jobs:
       - name: Cross-compile artex for FreeBSD amd64 (embedded UI)
         run: |
           rm -rf server/webui/dist
+          mkdir -p server/webui
           cp -R web/out server/webui/dist
           go build \
             -trimpath \
